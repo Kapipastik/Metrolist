@@ -540,6 +540,11 @@ class AndroidPlayerPlatform(
         val context = LocalContext.current
         val playerViewModel: PlayerViewModel = koinInject()
         val noSyncedLyricsText = stringResource(Res.string.video_export_no_synced_lyrics)
+        val colorScheme = MaterialTheme.colorScheme
+        val surfaceColor = colorScheme.surface
+        val onSurfaceColor = colorScheme.onSurface
+        val primaryColor = colorScheme.primary
+        val isLightSurface = surfaceColor.luminance() >= 0.5f
         return PlayerMenuAction(
             icon = MetrolistIcons.Outlined.SmartDisplay,
             title = stringResource(Res.string.save_as_video),
@@ -558,10 +563,10 @@ class AndroidPlayerPlatform(
             val backgroundStyle = Settings.shared.playerBackgroundStyle
             val textColor =
                 when (backgroundStyle) {
-                    PlayerBackgroundStyle.BLURRED_ARTWORK -> if (song.thumbnail != null) Color.White else MaterialTheme.colorScheme.onSurface
-                    PlayerBackgroundStyle.LIQUID -> if (MaterialTheme.colorScheme.surface.luminance() >= 0.5f) Color.Black else Color.White
+                    PlayerBackgroundStyle.BLURRED_ARTWORK -> if (song.thumbnail != null) Color.White else onSurfaceColor
+                    PlayerBackgroundStyle.LIQUID -> if (isLightSurface) Color.Black else Color.White
                     PlayerBackgroundStyle.GRADIENT, PlayerBackgroundStyle.ANIMATED_GRADIENT -> Color.White
-                    PlayerBackgroundStyle.SOLID -> MaterialTheme.colorScheme.onSurface
+                    PlayerBackgroundStyle.SOLID -> onSurfaceColor
                 }
             VideoExportController.start(
                 context,
@@ -577,9 +582,9 @@ class AndroidPlayerPlatform(
                     backgroundStyle = backgroundStyle.name,
                     gradientColors = uiState.gradientColors.map { it.toArgb() },
                     dominantColor = uiState.dominantColor.toArgb(),
-                    solidBackgroundColor = MaterialTheme.colorScheme.surface.toArgb(),
+                    solidBackgroundColor = surfaceColor.toArgb(),
                     textColor = textColor.toArgb(),
-                    accentColor = MaterialTheme.colorScheme.primary.toArgb(),
+                    accentColor = primaryColor.toArgb(),
                     lyricsTextSize = Settings.shared.lyricsTextSize,
                     lyricsLineSpacing = Settings.shared.lyricsLineSpacing,
                     lyricsTextPosition = Settings.shared.lyricsTextPosition,
