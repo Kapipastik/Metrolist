@@ -12,6 +12,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.text.TextPaint
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -66,14 +67,14 @@ class VideoFrameRenderer(
     private val unlitAlpha = 0.35f
 
     private val titlePaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = titleTextSize
             color = textColor
             letterSpacing = -0.014f
         }
     private val artistPaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textSize = artistTextSize
             color = textColor
