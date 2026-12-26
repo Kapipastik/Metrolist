@@ -567,7 +567,7 @@ private class GlFramePublisher(surface: Surface) {
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
 
         GLES20.glUseProgram(program)
-        GLES20.glViewport(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT)
+        GLES20.glViewport(0, 0, VideoExportEngine.VIDEO_WIDTH, VideoExportEngine.VIDEO_HEIGHT)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
