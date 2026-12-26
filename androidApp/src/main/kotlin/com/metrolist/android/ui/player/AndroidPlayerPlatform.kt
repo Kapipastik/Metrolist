@@ -552,7 +552,9 @@ class AndroidPlayerPlatform(
         ) {
             val uiState = playerViewModel.uiState.value
             val player = playerConnection.videoPlayer
-            val audioUri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+            val audioUri =
+                player?.currentMediaItem?.localConfiguration?.uri?.toString()?.takeIf { it.isNotBlank() }
+                    ?: playerConnection.currentPlaybackResource.value?.url?.takeIf { it.isNotBlank() }
             val duration = uiState.duration.takeIf { it > 0L } ?: player?.duration?.takeIf { it > 0L } ?: 0L
             val lyrics = uiState.lyrics
             val timingKind = computeVideoTimingKind(lyrics)
