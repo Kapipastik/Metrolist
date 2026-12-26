@@ -1,0 +1,1730 @@
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/ui/MetrolistApp.kt b/androidApp/src/main/kotlin/com/metrolist/android/ui/MetrolistApp.kt
+index 3ae0a11..76452bd 100644
+--- a/androidApp/src/main/kotlin/com/metrolist/android/ui/MetrolistApp.kt
++++ b/androidApp/src/main/kotlin/com/metrolist/android/ui/MetrolistApp.kt
+@@ -324,6 +324,7 @@ import com.metrolist.shared.ui.components.HomeTitle
+ import com.metrolist.shared.ui.components.LocalDownloadedSongIds
+ import com.metrolist.shared.ui.components.PlaylistCollaborationDialogs
+ import com.metrolist.shared.ui.components.PlaylistSaveFeedback
++import com.metrolist.android.videoexport.VideoExportDialogHost
+ import com.metrolist.shared.ui.components.PlaylistSnackbarHost
+ import com.metrolist.shared.ui.components.PopupContent
+ import com.metrolist.shared.ui.components.PopupVisibility
+@@ -2114,6 +2115,8 @@ fun MetrolistApp(
+                         DynamicNotificationPill(snackbarData)
+                     }
+ 
++                    VideoExportDialogHost()
++
+                     PopupVisibility(visible = showContinuePlaybackPrompt) {
+                         AlertDialog(
+                             onDismissRequest = {
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/ui/player/AndroidPlayerPlatform.kt b/androidApp/src/main/kotlin/com/metrolist/android/ui/player/AndroidPlayerPlatform.kt
+index 396ee2e..fc7c4e5 100644
+--- a/androidApp/src/main/kotlin/com/metrolist/android/ui/player/AndroidPlayerPlatform.kt
++++ b/androidApp/src/main/kotlin/com/metrolist/android/ui/player/AndroidPlayerPlatform.kt
+@@ -26,7 +26,11 @@ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.graphics.luminance
++import androidx.compose.ui.graphics.toArgb
++import androidx.compose.material3.MaterialTheme
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalResources
+ import androidx.compose.ui.platform.LocalView
+@@ -75,9 +79,18 @@ import com.metrolist.shared.ui.components.PopupContent
+ import com.metrolist.shared.ui.components.lyrics.LyricsShareDialog
+ import com.metrolist.shared.ui.components.rememberModalSheetState
+ import com.metrolist.shared.ui.menu.listenTogetherMenuAction
++import com.metrolist.shared.ui.icons.MetrolistIcons
+ import com.metrolist.shared.ui.player.PlayerArtworkCrossfade
+ import com.metrolist.shared.ui.player.PlayerPlatform
+ import com.metrolist.shared.ui.settings.SettingsPageId
++import com.metrolist.android.videoexport.VideoExportController
++import com.metrolist.android.videoexport.VideoExportParams
++import com.metrolist.android.videoexport.computeVideoTimingKind
++import com.metrolist.shared.generated.resources.save_as_video
++import com.metrolist.shared.generated.resources.save_as_video_desc
++import com.metrolist.shared.generated.resources.video_export_no_synced_lyrics
++import com.metrolist.shared.model.LyricsTimingKind
++import com.metrolist.shared.settings.PlayerBackgroundStyle
+ import com.metrolist.shared.viewmodels.LyricsUiState
+ import com.metrolist.shared.viewmodels.PlayerViewModel
+ import com.metrolist.shared.youtube.playback.PlaybackResource
+@@ -509,10 +522,73 @@ class AndroidPlayerPlatform(
+             onGoToArtist = onGoToArtist,
+             onRemove = onRemoveFromQueue,
+             removeLabel = stringResource(Res.string.remove_from_queue),
+-            additionalActions = listOfNotNull(listenTogetherMenuAction(onDismiss, onNavigateToListenTogether)),
++            additionalActions =
++                listOfNotNull(
++                    listenTogetherMenuAction(onDismiss, onNavigateToListenTogether),
++                    saveAsVideoMenuAction(song),
++                ),
+         )
+     }
+ 
++    /**
++     * "Save as video" only appears for the song that is currently playing, because the export
++     * mirrors the live player: its audio stream, its synced lyrics and its background style.
++     */
++    @Composable
++    private fun saveAsVideoMenuAction(song: SongItem): PlayerMenuAction? {
++        if (song.id != playerConnection.currentSong.value?.id) return null
++        val context = LocalContext.current
++        val playerViewModel: PlayerViewModel = koinInject()
++        val noSyncedLyricsText = stringResource(Res.string.video_export_no_synced_lyrics)
++        return PlayerMenuAction(
++            icon = MetrolistIcons.Outlined.SmartDisplay,
++            title = stringResource(Res.string.save_as_video),
++            description = stringResource(Res.string.save_as_video_desc),
++        ) {
++            val uiState = playerViewModel.uiState.value
++            val player = playerConnection.videoPlayer
++            val audioUri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
++            val duration = uiState.duration.takeIf { it > 0L } ?: player?.duration?.takeIf { it > 0L } ?: 0L
++            val lyrics = uiState.lyrics
++            val timingKind = computeVideoTimingKind(lyrics)
++            if (duration <= 0L || lyrics.isEmpty() || timingKind == LyricsTimingKind.UNSYNCED) {
++                Toast.makeText(context, noSyncedLyricsText, Toast.LENGTH_SHORT).show()
++                return@PlayerMenuAction
++            }
++            val backgroundStyle = Settings.shared.playerBackgroundStyle
++            val textColor =
++                when (backgroundStyle) {
++                    PlayerBackgroundStyle.BLURRED_ARTWORK -> if (song.thumbnail != null) Color.White else MaterialTheme.colorScheme.onSurface
++                    PlayerBackgroundStyle.LIQUID -> if (MaterialTheme.colorScheme.surface.luminance() >= 0.5f) Color.Black else Color.White
++                    PlayerBackgroundStyle.GRADIENT, PlayerBackgroundStyle.ANIMATED_GRADIENT -> Color.White
++                    PlayerBackgroundStyle.SOLID -> MaterialTheme.colorScheme.onSurface
++                }
++            VideoExportController.start(
++                context,
++                VideoExportParams(
++                    songId = song.id,
++                    title = song.title,
++                    artist = song.artists.joinToString(", ") { it.name },
++                    thumbnailUrl = song.thumbnail,
++                    durationMs = duration,
++                    audioUri = audioUri,
++                    lyrics = lyrics,
++                    timingKind = timingKind,
++                    backgroundStyle = backgroundStyle.name,
++                    gradientColors = uiState.gradientColors.map { it.toArgb() },
++                    dominantColor = uiState.dominantColor.toArgb(),
++                    solidBackgroundColor = MaterialTheme.colorScheme.surface.toArgb(),
++                    textColor = textColor.toArgb(),
++                    accentColor = MaterialTheme.colorScheme.primary.toArgb(),
++                    lyricsTextSize = Settings.shared.lyricsTextSize,
++                    lyricsLineSpacing = Settings.shared.lyricsLineSpacing,
++                    lyricsTextPosition = Settings.shared.lyricsTextPosition,
++                    sliderTrackThicknessDp = Settings.shared.sliderTrackThicknessDp,
++                ),
++            )
++        }
++    }
++
+     override fun prepareListenTogetherQueueImport(
+         title: String,
+         songs: List<SongItem>,
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportController.kt b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportController.kt
+new file mode 100644
+index 0000000..37c866d
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportController.kt
+@@ -0,0 +1,165 @@
++/*
++ * Metrolist Project (C) 2026
++ * Licensed under GPL-3.0 | See git history for contributors
++ */
++
++package com.metrolist.android.videoexport
++
++import android.content.ContentValues
++import android.content.Context
++import android.net.Uri
++import android.os.Build
++import android.os.Environment
++import android.provider.MediaStore
++import androidx.compose.runtime.MutableState
++import androidx.compose.runtime.mutableStateOf
++import java.io.File
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++/** App-scoped controller: one export at a time, progress exposed to the Compose dialog. */
++object VideoExportController {
++    val state: MutableState<VideoExportState?> = mutableStateOf(null)
++
++    private const val EXPORT_SUBFOLDER = "Metrolist"
++
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
++    private val cancelled = AtomicBoolean(false)
++    private val dismissed = AtomicBoolean(false)
++    private var job: Job? = null
++
++    fun start(
++        context: Context,
++        params: VideoExportParams,
++    ) {
++        if (job?.isActive == true) return
++        cancelled.set(false)
++        dismissed.set(false)
++        state.value = VideoExportState(VideoExportStage.PREPARING, 0f)
++        job =
++            scope.launch {
++                val appContext = context.applicationContext
++                try {
++                    val workDir = File(appContext.cacheDir, "video_export").apply { mkdirs() }
++                    val outFile = File(workDir, "export.mp4")
++                    outFile.delete()
++
++                    val client = VideoExportNetwork.client()
++                    VideoExportEngine.export(
++                        context = appContext,
++                        params = params,
++                        outFile = outFile,
++                        cancelled = cancelled,
++                        client = client,
++                        onProgress = { stage, fraction ->
++                            if (!dismissed.get()) state.value = VideoExportState(stage, fraction)
++                        },
++                    )
++
++                    if (!dismissed.get()) state.value = VideoExportState(VideoExportStage.SAVING, 1f)
++                    val savedName = buildSavedFileName(params)
++                    val savedTo = saveVideo(appContext, outFile, savedName, cancelled)
++                    outFile.delete()
++                    if (!dismissed.get()) {
++                        state.value =
++                            VideoExportState(VideoExportStage.DONE, 1f, savedTo = savedTo?.toString() ?: savedName)
++                    }
++                } catch (error: VideoExportCancelledException) {
++                    if (!dismissed.get()) state.value = VideoExportState(VideoExportStage.CANCELLED, 0f)
++                } catch (error: Exception) {
++                    if (dismissed.get()) {
++                        // The dialog was closed; the export was cancelled as well.
++                    } else if (cancelled.get()) {
++                        state.value = VideoExportState(VideoExportStage.CANCELLED, 0f)
++                    } else {
++                        state.value = VideoExportState(VideoExportStage.FAILED, 0f, error = error.message ?: error.javaClass.simpleName)
++                    }
++                }
++            }
++    }
++
++    fun cancel() {
++        cancelled.set(true)
++    }
++
++    /** Closes the dialog; a running export is cancelled first and its state updates are dropped. */
++    fun dismiss() {
++        dismissed.set(true)
++        cancelled.set(true)
++        state.value = null
++    }
++
++    private fun buildSavedFileName(params: VideoExportParams): String {
++        val base = if (params.artist.isNotBlank()) "${params.title} - ${params.artist}" else params.title
++        val sanitized = base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120)
++        return if (sanitized.isBlank()) "metrolist_video.mp4" else "$sanitized.mp4"
++    }
++
++    /** Saves the finished MP4 to Downloads/Metrolist (MediaStore on Android 10+, file API below). */
++    private suspend fun saveVideo(
++        context: Context,
++        source: File,
++        fileName: String,
++        cancelled: AtomicBoolean,
++    ): Uri? =
++        withContext(Dispatchers.IO) {
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                val resolver = context.contentResolver
++                val values =
++                    ContentValues().apply {
++                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
++                        put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
++                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$EXPORT_SUBFOLDER")
++                        put(MediaStore.MediaColumns.IS_PENDING, 1)
++                    }
++                val target =
++                    resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
++                        ?: throw IllegalStateException("Could not create the video file in Downloads")
++                try {
++                    resolver.openOutputStream(target)?.use { output ->
++                        source.inputStream().use { input -> input.copyTo(output) }
++                    } ?: throw IllegalStateException("Could not open the video file for writing")
++                    values.clear()
++                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
++                    resolver.update(target, values, null, null)
++                } catch (error: Exception) {
++                    resolver.delete(target, null, null)
++                    throw error
++                }
++                target
++            } else {
++                val fallbackDir =
++                    File(
++                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
++                        EXPORT_SUBFOLDER,
++                    )
++                val dir =
++                    if (fallbackDir.canWrite() || fallbackDir.mkdirs()) {
++                        fallbackDir
++                    } else {
++                        File(context.getExternalFilesDir(null), EXPORT_SUBFOLDER).apply { mkdirs() }
++                    }
++                val target = File(dir, fileName)
++                source.copyTo(target, overwrite = true)
++                Uri.fromFile(target)
++            }
++        }
++}
++
++/** Small holder so the controller and the engine share one configured client. */
++object VideoExportNetwork {
++    private val client by lazy {
++        okhttp3.OkHttpClient
++            .Builder()
++            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
++            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
++            .build()
++    }
++
++    fun client(): okhttp3.OkHttpClient = client
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportDialog.kt b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportDialog.kt
+new file mode 100644
+index 0000000..1117996
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportDialog.kt
+@@ -0,0 +1,84 @@
++/*
++ * Metrolist Project (C) 2026
++ * Licensed under GPL-3.0 | See git history for contributors
++ */
++
++package com.metrolist.android.videoexport
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.LinearProgressIndicator
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
++import com.metrolist.shared.generated.resources.Res
++import com.metrolist.shared.generated.resources.video_export_cancel
++import com.metrolist.shared.generated.resources.video_export_cancelled
++import com.metrolist.shared.generated.resources.video_export_close
++import com.metrolist.shared.generated.resources.video_export_decoding
++import com.metrolist.shared.generated.resources.video_export_done
++import com.metrolist.shared.generated.resources.video_export_downloading
++import com.metrolist.shared.generated.resources.video_export_encoding
++import com.metrolist.shared.generated.resources.video_export_failed
++import com.metrolist.shared.generated.resources.video_export_preparing
++import com.metrolist.shared.generated.resources.video_export_saving
++import com.metrolist.shared.generated.resources.video_export_title
++import org.jetbrains.compose.resources.stringResource
++
++/** Progress dialog for the "Save as video" export; rendered once at the app root. */
++@Composable
++fun VideoExportDialogHost() {
++    val state = VideoExportController.state.value ?: return
++
++    val title = stringResource(Res.string.video_export_title)
++    val stageText =
++        when (state.stage) {
++            VideoExportStage.PREPARING -> stringResource(Res.string.video_export_preparing)
++            VideoExportStage.DOWNLOADING_AUDIO -> stringResource(Res.string.video_export_downloading)
++            VideoExportStage.DECODING_AUDIO -> stringResource(Res.string.video_export_decoding)
++            VideoExportStage.ENCODING -> stringResource(Res.string.video_export_encoding)
++            VideoExportStage.SAVING -> stringResource(Res.string.video_export_saving)
++            VideoExportStage.DONE -> stringResource(Res.string.video_export_done)
++            VideoExportStage.CANCELLED -> stringResource(Res.string.video_export_cancelled)
++            VideoExportStage.FAILED -> stringResource(Res.string.video_export_failed, state.error ?: "")
++        }
++    val confirmText =
++        if (state.isRunning) {
++            stringResource(Res.string.video_export_cancel)
++        } else {
++            stringResource(Res.string.video_export_close)
++        }
++
++    AlertDialog(
++        onDismissRequest = { VideoExportController.dismiss() },
++        title = { Text(title) },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
++                if (state.isRunning) {
++                    LinearProgressIndicator(
++                        progress = { state.fraction.coerceIn(0f, 1f) },
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                }
++                Text(stageText)
++            }
++        },
++        confirmButton = {
++            TextButton(
++                onClick = {
++                    if (state.isRunning) {
++                        VideoExportController.cancel()
++                    } else {
++                        VideoExportController.dismiss()
++                    }
++                },
++            ) {
++                Text(confirmText)
++            }
++        },
++    )
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportEngine.kt b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportEngine.kt
+new file mode 100644
+index 0000000..922fa84
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportEngine.kt
+@@ -0,0 +1,658 @@
++/*
++ * Metrolist Project (C) 2026
++ * Licensed under GPL-3.0 | See git history for contributors
++ */
++
++package com.metrolist.android.videoexport
++
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.media.MediaCodec
++import android.media.MediaCodecInfo
++import android.media.MediaExtractor
++import android.media.MediaFormat
++import android.media.MediaMuxer
++import android.opengl.EGL14
++import android.opengl.EGLConfig
++import android.opengl.EGLContext
++import android.opengl.EGLDisplay
++import android.opengl.EGLExt
++import android.opengl.EGLSurface
++import android.opengl.GLES20
++import android.opengl.GLUtils
++import android.view.Surface
++import java.io.File
++import java.io.FileDescriptor
++import java.io.FileInputStream
++import java.io.FileOutputStream
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.nio.FloatBuffer
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import okhttp3.OkHttpClient
++import okhttp3.Request
++
++class VideoExportCancelledException : Exception("Video export cancelled")
++
++/**
++ * Renders the playing song into a 1080x1440 MP4: the audio stream is decoded to PCM and
++ * re-encoded as AAC, while [VideoFrameRenderer] paints every frame into an H.264 encoder.
++ */
++object VideoExportEngine {
++    const val VIDEO_WIDTH = 1080
++    const val VIDEO_HEIGHT = 1440
++    const val TARGET_FPS = 60
++    const val FALLBACK_FPS = 30
++
++    private const val VIDEO_BIT_RATE = 12_000_000
++    private const val AUDIO_BIT_RATE = 192_000
++    private const val I_FRAME_INTERVAL = 2
++    private const val AAC_SAMPLES_PER_FRAME = 1024
++
++    private const val MIME_VIDEO = MediaFormat.MIMETYPE_VIDEO_AVC
++    private const val MIME_AUDIO = MediaFormat.MIMETYPE_AUDIO_AAC
++
++    suspend fun export(
++        context: android.content.Context,
++        params: VideoExportParams,
++        outFile: File,
++        cancelled: AtomicBoolean,
++        client: OkHttpClient,
++        onProgress: (VideoExportStage, Float) -> Unit,
++    ) {
++        withContext(Dispatchers.IO) {
++            val workDir = outFile.parentFile ?: File(".")
++            val audioFile = File(workDir, "export_audio_source.bin")
++            val pcmFile = File(workDir, "export_audio_pcm.raw")
++
++            try {
++                checkCancelled(cancelled)
++                onProgress(VideoExportStage.PREPARING, 0f)
++
++                // 1. Get a local copy of the audio stream.
++                val source = resolveAudioSource(params.audioUri, audioFile, cancelled, client, onProgress)
++
++                // 2. Decode audio to raw PCM.
++                onProgress(VideoExportStage.DECODING_AUDIO, 0f)
++                val pcm = decodeToPcm(source, pcmFile, cancelled, onProgress)
++
++                // 3. Encode the PCM as AAC and collect the samples.
++                onProgress(VideoExportStage.ENCODING, 0.02f)
++                val audio = encodeAac(pcm, cancelled) { fraction ->
++                    onProgress(VideoExportStage.ENCODING, 0.02f + fraction * 0.08f)
++                }
++
++                // 4. Render and encode the video, then mux both tracks.
++                val renderer = VideoFrameRenderer(params)
++                try {
++                    renderer.prepare(client)
++                    encodeVideoAndMux(
++                        renderer = renderer,
++                        outFile = outFile,
++                        durationMs = params.durationMs,
++                        audioFormat = audio.format,
++                        audioSamples = audio.samples,
++                        audioInfos = audio.infos,
++                        cancelled = cancelled,
++                        onProgress = { fraction -> onProgress(VideoExportStage.ENCODING, 0.1f + fraction * 0.9f) },
++                    )
++                } finally {
++                    renderer.release()
++                }
++                checkCancelled(cancelled)
++            } finally {
++                audioFile.delete()
++                pcmFile.delete()
++            }
++        }
++    }
++
++    private fun checkCancelled(cancelled: AtomicBoolean) {
++        if (cancelled.get()) throw VideoExportCancelledException()
++    }
++
++    // ---- audio source -----------------------------------------------------------
++
++    private fun resolveAudioSource(
++        uri: String?,
++        dest: File,
++        cancelled: AtomicBoolean,
++        client: OkHttpClient,
++        onProgress: (VideoExportStage, Float) -> Unit,
++    ): File {
++        checkCancelled(cancelled)
++        if (uri.isNullOrEmpty()) {
++            throw IllegalStateException("The current song has no playable audio source")
++        }
++        val scheme = uri.substringBefore(':').lowercase()
++        return when (scheme) {
++            "file" -> File(uri.removePrefix("file://"))
++            "http", "https" -> downloadAudio(uri, dest, cancelled, client, onProgress)
++            else -> throw IllegalStateException("Unsupported audio source: $uri")
++        }
++    }
++
++    private fun downloadAudio(
++        uri: String,
++        dest: File,
++        cancelled: AtomicBoolean,
++        client: OkHttpClient,
++        onProgress: (VideoExportStage, Float) -> Unit,
++    ): File {
++        val request = Request.Builder().url(uri).build()
++        val response = client.newCall(request).execute()
++        response.use { safeResponse ->
++            if (!safeResponse.isSuccessful) {
++                throw IllegalStateException("Audio download failed: HTTP ${safeResponse.code}")
++            }
++            val body = safeResponse.body ?: throw IllegalStateException("Empty audio response")
++            val total = body.contentLength()
++            var written = 0L
++            val buffer = ByteArray(64 * 1024)
++            FileOutputStream(dest).use { output ->
++                body.byteStream().use { input ->
++                    while (true) {
++                        checkCancelled(cancelled)
++                        val read = input.read(buffer)
++                        if (read < 0) break
++                        output.write(buffer, 0, read)
++                        written += read
++                        if (total > 0) onProgress(VideoExportStage.DOWNLOADING_AUDIO, (written.toFloat() / total).coerceIn(0f, 1f))
++                    }
++                }
++            }
++        }
++        return dest
++    }
++
++    // ---- decode -----------------------------------------------------------------
++
++    private data class PcmInfo(
++        val file: File,
++        val sampleRate: Int,
++        val channels: Int,
++    )
++
++    private fun decodeToPcm(
++        source: File,
++        dest: File,
++        cancelled: AtomicBoolean,
++        onProgress: (VideoExportStage, Float) -> Unit,
++    ): PcmInfo {
++        val extractor = MediaExtractor()
++        var decoder: MediaCodec? = null
++        try {
++            FileInputStream(source).use { stream ->
++                extractor.setDataSource(stream.fd)
++            }
++            var trackIndex = -1
++            var format: MediaFormat? = null
++            for (i in 0 until extractor.trackCount) {
++                val trackFormat = extractor.getTrackFormat(i)
++                if (trackFormat.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
++                    trackIndex = i
++                    format = trackFormat
++                    break
++                }
++            }
++            if (trackIndex < 0 || format == null) {
++                throw IllegalStateException("No audio track in the media source")
++            }
++            extractor.selectTrack(trackIndex)
++            val mime = format.getString(MediaFormat.KEY_MIME)!!
++            decoder = MediaCodec.createDecoderByType(mime)
++            decoder.configure(format, null, null, 0)
++            decoder.start()
++
++            FileOutputStream(dest).use { output ->
++                val bufferInfo = MediaCodec.BufferInfo()
++                var sawInputEos = false
++                var sawOutputEos = false
++                var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
++                var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
++                var durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
++
++                while (!sawOutputEos) {
++                    checkCancelled(cancelled)
++                    if (!sawInputEos) {
++                        val inputIndex = decoder.dequeueInputBuffer(10_000)
++                        if (inputIndex >= 0) {
++                            val inputBuffer = decoder.getInputBuffer(inputIndex)!!
++                            val sampleSize = extractor.readSampleData(inputBuffer, 0)
++                            if (sampleSize < 0) {
++                                decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
++                                sawInputEos = true
++                            } else {
++                                decoder.queueInputBuffer(inputIndex, 0, sampleSize, extractor.sampleTime, 0)
++                                extractor.advance()
++                                if (durationUs > 0) {
++                                    onProgress(VideoExportStage.DECODING_AUDIO, (extractor.sampleTime.toFloat() / durationUs).coerceIn(0f, 1f))
++                                }
++                            }
++                        }
++                    }
++
++                    val outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
++                    when {
++                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
++                            val outputFormat = decoder.outputFormat
++                            sampleRate = outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
++                            channels = outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
++                            if (outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
++                                outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) != android.media.AudioFormat.ENCODING_PCM_16BIT
++                            ) {
++                                throw IllegalStateException("Unsupported PCM encoding from the audio decoder")
++                            }
++                        }
++
++                        outputIndex >= 0 -> {
++                            val outputBuffer = decoder.getOutputBuffer(outputIndex)
++                            if (outputBuffer != null && bufferInfo.size > 0) {
++                                outputBuffer.position(bufferInfo.offset)
++                                outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
++                                val chunk = ByteArray(bufferInfo.size)
++                                outputBuffer.get(chunk)
++                                output.write(chunk)
++                            }
++                            val isEos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
++                            decoder.releaseOutputBuffer(outputIndex, false)
++                            if (isEos) sawOutputEos = true
++                        }
++                    }
++                }
++
++                return PcmInfo(file = dest, sampleRate = sampleRate, channels = channels)
++            }
++        } finally {
++            runCatching { decoder?.stop() }
++            runCatching { decoder?.release() }
++            runCatching { extractor.release() }
++        }
++    }
++
++    // ---- AAC encode -------------------------------------------------------------
++
++    private class EncodedAudio(
++        val format: MediaFormat,
++        val samples: MutableList<ByteArray>,
++        val infos: MutableList<MediaCodec.BufferInfo>,
++    )
++
++    private fun encodeAac(
++        pcm: PcmInfo,
++        cancelled: AtomicBoolean,
++        onProgress: (Float) -> Unit,
++    ): EncodedAudio {
++        val encoder = MediaCodec.createEncoderByType(MIME_AUDIO)
++        val samples = mutableListOf<ByteArray>()
++        val infos = mutableListOf<MediaCodec.BufferInfo>()
++        try {
++            val format =
++                MediaFormat.createAudioFormat(MIME_AUDIO, pcm.sampleRate, pcm.channels).apply {
++                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
++                    setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BIT_RATE)
++                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 65536)
++                }
++            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
++            encoder.start()
++
++            val bytesPerFrame = 2 * pcm.channels
++            val chunkFrames = 4096
++            val chunkBytes = chunkFrames * bytesPerFrame
++            val totalBytes = pcm.file.length()
++            var fedBytes = 0L
++            var inputSamples = 0L // counts PCM samples fed to the encoder, drives input presentation times
++            var outputSamples = 0L // counts AAC samples written out, drives muxer presentation times
++            var sawInputEos = false
++            var sawOutputEos = false
++            val bufferInfo = MediaCodec.BufferInfo()
++
++            FileInputStream(pcm.file).use { input ->
++                val readBuffer = ByteArray(chunkBytes)
++                while (!sawOutputEos) {
++                    checkCancelled(cancelled)
++                    if (!sawInputEos) {
++                        val inputIndex = encoder.dequeueInputBuffer(10_000)
++                        if (inputIndex >= 0) {
++                            val inputBuffer = encoder.getInputBuffer(inputIndex)!!
++                            val read = input.read(readBuffer)
++                            if (read < 0) {
++                                encoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
++                                sawInputEos = true
++                            } else {
++                                inputBuffer.clear()
++                                inputBuffer.put(readBuffer, 0, read)
++                                val presentationUs = inputSamples * 1_000_000L / pcm.sampleRate
++                                encoder.queueInputBuffer(inputIndex, 0, read, presentationUs, 0)
++                                fedBytes += read
++                                inputSamples += read / bytesPerFrame
++                                onProgress((fedBytes.toFloat() / totalBytes).coerceIn(0f, 1f))
++                            }
++                        }
++                    }
++
++                    val outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
++                    when {
++                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
++                            // The final format (with csd-0) is captured via encoder.outputFormat below.
++                        }
++
++                        outputIndex >= 0 -> {
++                            val outputBuffer = encoder.getOutputBuffer(outputIndex)
++                            if (outputBuffer != null && bufferInfo.size > 0) {
++                                val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
++                                if (!isConfig) {
++                                    val bytes = ByteArray(bufferInfo.size)
++                                    outputBuffer.position(bufferInfo.offset)
++                                    outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
++                                    outputBuffer.get(bytes)
++                                    val info = MediaCodec.BufferInfo()
++                                    info.set(0, bufferInfo.size, outputSamples * 1_000_000L / pcm.sampleRate, bufferInfo.flags)
++                                    samples.add(bytes)
++                                    infos.add(info)
++                                    outputSamples += AAC_SAMPLES_PER_FRAME
++                                }
++                            }
++                            val isEos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
++                            encoder.releaseOutputBuffer(outputIndex, false)
++                            if (isEos) sawOutputEos = true
++                        }
++                    }
++                }
++            }
++            return EncodedAudio(encoder.outputFormat, samples, infos)
++        } finally {
++            runCatching { encoder.stop() }
++            runCatching { encoder.release() }
++        }
++    }
++
++    // ---- video encode + mux -----------------------------------------------------
++
++    private fun encodeVideoAndMux(
++        renderer: VideoFrameRenderer,
++        outFile: File,
++        durationMs: Long,
++        audioFormat: MediaFormat,
++        audioSamples: List<ByteArray>,
++        audioInfos: List<MediaCodec.BufferInfo>,
++        cancelled: AtomicBoolean,
++        onProgress: (Float) -> Unit,
++    ) {
++        var fps = TARGET_FPS
++        var encoder: MediaCodec? = null
++        var inputSurface: Surface? = null
++        var gl: GlFramePublisher? = null
++        var muxer: MediaMuxer? = null
++        try {
++            val videoFormat =
++                MediaFormat.createVideoFormat(MIME_VIDEO, VIDEO_WIDTH, VIDEO_HEIGHT).apply {
++                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
++                    setInteger(MediaFormat.KEY_BIT_RATE, VIDEO_BIT_RATE)
++                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
++                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
++                }
++            encoder = MediaCodec.createEncoderByType(MIME_VIDEO)
++            try {
++                encoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
++            } catch (_: Exception) {
++                // This encoder cannot do 1080x1440@60, fall back to 30.
++                fps = FALLBACK_FPS
++                videoFormat.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
++                runCatching { encoder.stop() }
++                runCatching { encoder.release() }
++                encoder = MediaCodec.createEncoderByType(MIME_VIDEO)
++                encoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
++            }
++            inputSurface = encoder.createInputSurface()
++            encoder.start()
++            gl = GlFramePublisher(inputSurface)
++
++            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
++            var videoTrack = -1
++            var audioTrack = -1
++            var muxerStarted = false
++
++            val bufferInfo = MediaCodec.BufferInfo()
++            val totalFrames = ((durationMs * fps) / 1000L).coerceAtLeast(1L)
++            val frame = Bitmap.createBitmap(VIDEO_WIDTH, VIDEO_HEIGHT, Bitmap.Config.ARGB_8888)
++            val canvas = Canvas(frame)
++            val publisher = gl!!
++
++            fun writeAudio() {
++                if (audioTrack < 0) return
++                for (i in audioSamples.indices) {
++                    muxer?.writeSampleData(audioTrack, ByteBuffer.wrap(audioSamples[i]), audioInfos[i])
++                }
++            }
++
++            fun drainVideo(endOfStream: Boolean) {
++                while (true) {
++                    val outputIndex = encoder?.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0L) ?: -1
++                    when {
++                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
++                            if (!muxerStarted) {
++                                val mux = muxer!!
++                                videoTrack = mux.addTrack(encoder!!.outputFormat)
++                                audioTrack = mux.addTrack(audioFormat)
++                                mux.start()
++                                muxerStarted = true
++                                writeAudio()
++                            }
++                        }
++
++                        outputIndex >= 0 -> {
++                            val encoded = encoder!!.getOutputBuffer(outputIndex)
++                            val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
++                            val isEos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
++                            if (encoded != null && bufferInfo.size > 0 && !isConfig && muxerStarted) {
++                                encoded.position(bufferInfo.offset)
++                                encoded.limit(bufferInfo.offset + bufferInfo.size)
++                                muxer!!.writeSampleData(videoTrack, encoded, bufferInfo)
++                            }
++                            encoder!!.releaseOutputBuffer(outputIndex, false)
++                            if (isEos) return
++                        }
++
++                        else -> {
++                            // INFO_TRY_AGAIN_LATER: while not draining EOS just wait for the next frame;
++                            // while draining keep polling until the EOS buffer arrives.
++                            if (!endOfStream) return
++                        }
++                    }
++                    checkCancelled(cancelled)
++                }
++            }
++
++            try {
++                for (frameIndex in 0 until totalFrames) {
++                    checkCancelled(cancelled)
++                    renderer.renderFrame(canvas, frameIndex * 1000L / fps, durationMs)
++                    publisher.drawFrame(frame, frameIndex * 1_000_000_000L / fps)
++                    drainVideo(false)
++                    onProgress((frameIndex.toFloat() / totalFrames).coerceIn(0f, 1f))
++                }
++                encoder!!.signalEndOfInputStream()
++                drainVideo(true)
++            } finally {
++                frame.recycle()
++            }
++
++            if (!muxerStarted) {
++                throw IllegalStateException("The video encoder produced no frames")
++            }
++        } finally {
++            runCatching { gl?.release() }
++            runCatching { inputSurface?.release() }
++            runCatching { encoder?.stop() }
++            runCatching { encoder?.release() }
++            runCatching { muxer?.stop() }
++            runCatching { muxer?.release() }
++        }
++    }
++}
++
++/**
++ * EGL + GLES pipeline that uploads each rendered [Bitmap] as a texture and presents it on
++ * the encoder input surface with an explicit presentation time, so the video timestamps
++ * advance at media speed instead of wall-clock speed.
++ */
++private class GlFramePublisher(surface: Surface) {
++    private val display: EGLDisplay
++    private val context: EGLContext
++    private val eglSurface: EGLSurface
++    private val program: Int
++    private val positionHandle: Int
++    private val texCoordHandle: Int
++    private val textureLocation: Int
++    private val textureHandle: Int
++
++    private val positionBuffer: FloatBuffer =
++        floatBufferOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
++    private val texCoordBuffer: FloatBuffer =
++        floatBufferOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
++
++    init {
++        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
++        check(display != EGL14.EGL_NO_DISPLAY) { "eglGetDisplay failed" }
++        val version = IntArray(2)
++        check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
++
++        val configAttributes =
++            intArrayOf(
++                EGL14.EGL_RED_SIZE, 8,
++                EGL14.EGL_GREEN_SIZE, 8,
++                EGL14.EGL_BLUE_SIZE, 8,
++                EGL14.EGL_ALPHA_SIZE, 8,
++                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
++                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
++                EGLExt.EGL_RECORDABLE_ANDROID, 1,
++                EGL14.EGL_NONE,
++            )
++        val configs = arrayOfNulls<EGLConfig>(1)
++        val numConfigs = IntArray(1)
++        check(EGL14.eglChooseConfig(display, configAttributes, 0, configs, 0, 1, numConfigs, 0) && numConfigs[0] > 0) {
++            "eglChooseConfig failed"
++        }
++        val contextAttributes = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
++        context = EGL14.eglCreateContext(display, configs[0]!!, EGL14.EGL_NO_CONTEXT, contextAttributes, 0)
++        checkContext()
++        val surfaceAttributes = intArrayOf(EGL14.EGL_NONE)
++        eglSurface = EGL14.eglCreateWindowSurface(display, configs[0]!!, surface, surfaceAttributes, 0)
++        check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
++        check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed" }
++
++        program = buildProgram()
++        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
++        texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
++        textureLocation = GLES20.glGetUniformLocation(program, "sTexture")
++
++        val textures = IntArray(1)
++        GLES20.glGenTextures(1, textures, 0)
++        textureHandle = textures[0]
++        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureHandle)
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
++    }
++
++    fun drawFrame(
++        bitmap: Bitmap,
++        presentationTimeNs: Long,
++    ) {
++        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureHandle)
++        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
++
++        GLES20.glUseProgram(program)
++        GLES20.glViewport(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT)
++        GLES20.glClearColor(0f, 0f, 0f, 1f)
++        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
++
++        GLES20.glEnableVertexAttribArray(positionHandle)
++        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 0, positionBuffer)
++        GLES20.glEnableVertexAttribArray(texCoordHandle)
++        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 0, texCoordBuffer)
++
++        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
++        GLES20.glUniform1i(textureLocation, 0)
++        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
++
++        EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
++        EGL14.eglSwapBuffers(display, eglSurface)
++        check(EGL14.eglGetError() == EGL14.EGL_SUCCESS) { "eglSwapBuffers failed" }
++    }
++
++    fun release() {
++        if (eglSurface != EGL14.EGL_NO_SURFACE) {
++            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
++            EGL14.eglDestroySurface(display, eglSurface)
++        }
++        if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
++        EGL14.eglReleaseThread()
++        EGL14.eglTerminate(display)
++    }
++
++    private fun checkContext() {
++        check(context != EGL14.EGL_NO_CONTEXT && context != null) { "eglCreateContext failed" }
++    }
++
++    private fun buildProgram(): Int {
++        val vertexSource =
++            """
++            attribute vec4 aPosition;
++            attribute vec2 aTexCoord;
++            varying vec2 vTexCoord;
++            void main() {
++                gl_Position = aPosition;
++                vTexCoord = aTexCoord;
++            }
++            """.trimIndent()
++        val fragmentSource =
++            """
++            precision mediump float;
++            varying vec2 vTexCoord;
++            uniform sampler2D sTexture;
++            void main() {
++                gl_FragColor = texture2D(sTexture, vTexCoord);
++            }
++            """.trimIndent()
++
++        val vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
++        val fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
++        val program = GLES20.glCreateProgram()
++        GLES20.glAttachShader(program, vertexShader)
++        GLES20.glAttachShader(program, fragmentShader)
++        GLES20.glLinkProgram(program)
++        val linked = IntArray(1)
++        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
++        GLES20.glDeleteShader(vertexShader)
++        GLES20.glDeleteShader(fragmentShader)
++        check(linked[0] == GLES20.GL_TRUE) { "Program link failed: " + GLES20.glGetProgramInfoLog(program) }
++        return program
++    }
++
++    private fun compileShader(
++        type: Int,
++        source: String,
++    ): Int {
++        val shader = GLES20.glCreateShader(type)
++        GLES20.glShaderSource(shader, source)
++        GLES20.glCompileShader(shader)
++        val compiled = IntArray(1)
++        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
++        check(compiled[0] == GLES20.GL_TRUE) { "Shader compile failed: " + GLES20.glGetShaderInfoLog(shader) }
++        return shader
++    }
++
++    private fun floatBufferOf(vararg values: Float): FloatBuffer =
++        ByteBuffer.allocateDirect(values.size * 4)
++            .order(ByteOrder.nativeOrder())
++            .asFloatBuffer()
++            .apply {
++                put(values)
++                position(0)
++            }
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportModels.kt b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportModels.kt
+new file mode 100644
+index 0000000..d49d562
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoExportModels.kt
+@@ -0,0 +1,79 @@
++/*
++ * Metrolist Project (C) 2026
++ * Licensed under GPL-3.0 | See git history for contributors
++ */
++
++package com.metrolist.android.videoexport
++
++import com.metrolist.shared.model.LyricsEntry
++import com.metrolist.shared.model.LyricsTimingKind
++import com.metrolist.shared.model.WordTimestamp
++
++/** Everything the frame renderer and the muxer need to export the playing song as a lyrics video. */
++data class VideoExportParams(
++    val songId: String,
++    val title: String,
++    val artist: String,
++    val thumbnailUrl: String?,
++    val durationMs: Long,
++    val audioUri: String?,
++    val lyrics: List<LyricsEntry>,
++    val timingKind: LyricsTimingKind,
++    /** One of [com.metrolist.shared.settings.PlayerBackgroundStyle] names. */
++    val backgroundStyle: String,
++    /** ARGB colors extracted from the artwork, driving the gradient / liquid backgrounds. */
++    val gradientColors: List<Int>,
++    val dominantColor: Int,
++    /** ARGB color of the player surface, used by the SOLID background. */
++    val solidBackgroundColor: Int,
++    /** ARGB text color matching the player (white over artwork, onSurface over solid, ...). */
++    val textColor: Int,
++    /** ARGB accent for the progress line, matching the player color scheme primary. */
++    val accentColor: Int,
++    /** Lyrics settings mirrored from [com.metrolist.shared.settings.Settings]. */
++    val lyricsTextSize: Float,
++    val lyricsLineSpacing: Float,
++    val lyricsTextPosition: String,
++    val sliderTrackThicknessDp: Float,
++)
++
++/** Mirrors LyricsUtils.lyricsTimingKind, which is internal to the shared module. */
++fun computeVideoTimingKind(entries: List<LyricsEntry>): LyricsTimingKind {
++    if (entries.any { entry -> entry.words.orEmpty().any { !it.isLineTimed && it.endTime > it.startTime } }) {
++        return LyricsTimingKind.WORD_SYNCED
++    }
++    val lines =
++        entries.filter {
++            it.text.isNotBlank() || !it.backgroundText.isNullOrBlank() || !it.words.isNullOrEmpty()
++        }
++    val hasLineTiming =
++        if (lines.size == 1) {
++            lines.single().let { it.time > 0L || (it.endTime ?: 0L) > 0L }
++        } else {
++            lines.any { it.time != lines.first().time }
++        }
++    return if (hasLineTiming) LyricsTimingKind.LINE_SYNCED else LyricsTimingKind.UNSYNCED
++}
++
++fun WordTimestamp.isUsableTiming(): Boolean = !isLineTimed && !isBackground && endTime > startTime
++
++enum class VideoExportStage {
++    PREPARING,
++    DOWNLOADING_AUDIO,
++    DECODING_AUDIO,
++    ENCODING,
++    SAVING,
++    DONE,
++    FAILED,
++    CANCELLED,
++}
++
++data class VideoExportState(
++    val stage: VideoExportStage,
++    val fraction: Float = 0f,
++    val error: String? = null,
++    val savedTo: String? = null,
++) {
++    val isRunning: Boolean
++        get() = stage in setOf(VideoExportStage.PREPARING, VideoExportStage.DOWNLOADING_AUDIO, VideoExportStage.DECODING_AUDIO, VideoExportStage.ENCODING, VideoExportStage.SAVING)
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoFrameRenderer.kt b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoFrameRenderer.kt
+new file mode 100644
+index 0000000..2944500
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/videoexport/VideoFrameRenderer.kt
+@@ -0,0 +1,537 @@
++/*
++ * Metrolist Project (C) 2026
++ * Licensed under GPL-3.0 | See git history for contributors
++ */
++
++package com.metrolist.android.videoexport
++
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.BitmapShader
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.LinearGradient
++import android.graphics.Paint
++import android.graphics.RadialGradient
++import android.graphics.RectF
++import android.graphics.Shader
++import android.graphics.Typeface
++import android.text.TextUtils
++import androidx.core.graphics.ColorUtils
++import com.metrolist.shared.model.LyricsEntry
++import com.metrolist.shared.model.LyricsTimingKind
++import com.metrolist.shared.utils.formatDuration
++import kotlin.math.floor
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.sin
++import okhttp3.OkHttpClient
++import okhttp3.Request
++
++/**
++ * Paints one video frame that mirrors the expanded player: the player background style,
++ * the cover and title row, the karaoke lyrics line wipe and the progress bar with timers.
++ *
++ * The canvas space uses a fixed density of 2.5 so that every dp/sp value from the player
++ * layout maps to a stable pixel size at 1080x1440.
++ */
++class VideoFrameRenderer(
++    private val params: VideoExportParams,
++) {
++    private val density = 2.5f
++    private val width = 1080f
++    private val height = 1440f
++    private val hPad = 24f * density
++    private val topPad = 16f * density
++
++    private val coverSize = 48f * density
++    private val coverRadius = 8f * density
++    private val coverTitleGap = 12f * density
++
++    private val titleTextSize = 22f * density
++    private val artistTextSize = 15f * density
++
++    private val lyricsBaseSize = params.lyricsTextSize * density
++    private val lineHeight = lyricsBaseSize * params.lyricsLineSpacing
++
++    private val bottomPad = 24f * density
++    private val timesTextSize = 12f * density
++    private val timesTrackGap = 6f * density
++    private val sliderHPad = 4f * density
++    private val trackThickness = params.sliderTrackThicknessDp.coerceIn(2f, 10f) * density
++    private val thumbRadius = max(8f * density, trackThickness)
++
++    private val textColor: Int = params.textColor
++    private val accentColor: Int = params.accentColor
++    private val unlitAlpha = 0.35f
++
++    private val titlePaint =
++        Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
++            textSize = titleTextSize
++            color = textColor
++            letterSpacing = -0.014f
++        }
++    private val artistPaint =
++        Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
++            textSize = artistTextSize
++            color = textColor
++        }
++    private val lyricPaint =
++        Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
++            textSize = lyricsBaseSize
++            color = textColor
++            letterSpacing = -0.014f
++        }
++    private val timesPaint =
++        Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
++            textSize = timesTextSize
++            color = textColor
++        }
++    private val scrimPaint = Paint()
++    private val coverPaint =
++        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++    private val blurPaint = Paint(Paint.FILTER_BITMAP_FLAG)
++    private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++
++    private var coverBitmap: Bitmap? = null
++    private var blurredBitmap: Bitmap? = null
++
++    private val gradientColors: List<Int> =
++        run {
++            val fromArtwork = params.gradientColors
++            when {
++                fromArtwork.size >= 3 -> fromArtwork
++                fromArtwork.isNotEmpty() ->
++                    listOf(
++                        fromArtwork[0],
++                        ColorUtils.blendARGB(fromArtwork[0], Color.BLACK, 0.3f),
++                        Color.BLACK,
++                    )
++                else ->
++                    listOf(
++                        params.dominantColor,
++                        ColorUtils.blendARGB(params.dominantColor, Color.BLACK, 0.3f),
++                        Color.BLACK,
++                    )
++            }
++        }
++
++    private val isWordSynced = params.timingKind == LyricsTimingKind.WORD_SYNCED
++    private val sortedLyrics: List<LyricsEntry> = params.lyrics.sortedBy { it.time }
++
++    private data class MainLine(
++        val entry: LyricsEntry,
++        val text: String,
++        val wordStartOffsets: IntArray?,
++        val wordEndOffsets: IntArray?,
++        val wordStartsMs: LongArray?,
++        val wordEndsMs: LongArray?,
++        val startMs: Long,
++        val endMs: Long,
++    )
++
++    /** Loads the cover and precomputes the blurred background bitmap. Call once, off the UI thread. */
++    fun prepare(client: OkHttpClient) {
++        val url = params.thumbnailUrl ?: return
++        val bytes =
++            runCatching {
++                client
++                    .newCall(Request.Builder().url(url).build())
++                    .execute()
++                    .use { response ->
++                        if (!response.isSuccessful) null else response.body?.bytes()
++                    }
++            }.getOrNull() ?: return
++        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
++        coverBitmap = decoded
++        // Heavy downscale + smooth upscale reproduces the player's 180dp background blur cheaply.
++        val smallWidth = 48
++        val smallHeight = max(16, (decoded.height.toLong() * smallWidth / decoded.width).toInt())
++        blurredBitmap = Bitmap.createScaledBitmap(decoded, smallWidth, smallHeight, true)
++    }
++
++    fun renderFrame(
++        canvas: Canvas,
++        positionMs: Long,
++        durationMs: Long,
++    ) {
++        drawBackground(canvas, positionMs)
++        drawTitleRow(canvas)
++        drawLyrics(canvas, positionMs)
++        drawProgress(canvas, positionMs, durationMs)
++    }
++
++    // ---- background -------------------------------------------------------------
++
++    private fun drawBackground(
++        canvas: Canvas,
++        positionMs: Long,
++    ) {
++        when (params.backgroundStyle) {
++            "BLURRED_ARTWORK" -> {
++                drawBlurredArtwork(canvas)
++                scrim(canvas, 0.3f)
++                drawLyricsGradient(canvas)
++            }
++
++            "GRADIENT", "ANIMATED_GRADIENT" -> {
++                drawGradient(canvas, positionMs, animated = params.backgroundStyle == "ANIMATED_GRADIENT")
++                scrim(canvas, 0.2f)
++            }
++
++            "LIQUID" -> {
++                drawLiquid(canvas, positionMs)
++            }
++
++            else -> {
++                canvas.drawColor(params.solidBackgroundColor)
++            }
++        }
++    }
++
++    private fun drawBlurredArtwork(canvas: Canvas) {
++        val bitmap = blurredBitmap
++        if (bitmap == null) {
++            canvas.drawColor(ColorUtils.blendARGB(params.dominantColor, Color.BLACK, 0.5f))
++            return
++        }
++        // Center-crop the blurred artwork over the whole canvas.
++        val scale = max(width / bitmap.width, height / bitmap.height)
++        val dw = bitmap.width * scale
++        val dh = bitmap.height * scale
++        canvas.drawBitmap(
++            bitmap,
++            null,
++            RectF((width - dw) / 2f, (height - dh) / 2f, (width + dw) / 2f, (height + dh) / 2f),
++            blurPaint,
++        )
++    }
++
++    private fun drawLyricsGradient(canvas: Canvas) {
++        scrimPaint.shader =
++            LinearGradient(
++                0f, 0f, 0f, height,
++                intArrayOf(
++                    ColorUtils.setAlphaComponent(Color.WHITE, (0.12f * 255).toInt()),
++                    Color.TRANSPARENT,
++                    ColorUtils.setAlphaComponent(Color.BLACK, (0.42f * 255).toInt()),
++                ),
++                floatArrayOf(0f, 0.52f, 1f),
++                Shader.TileMode.CLAMP,
++            )
++        canvas.drawRect(0f, 0f, width, height, scrimPaint)
++        scrimPaint.shader = null
++    }
++
++    private fun drawGradient(
++        canvas: Canvas,
++        positionMs: Long,
++        animated: Boolean,
++    ) {
++        val colors = IntArray(3)
++        val positions = floatArrayOf(0f, 0.5f, 1f)
++        if (animated && gradientColors.size >= 2) {
++            // Same phase clock as rememberAnimatedGradientStops: phase += elapsedMs * 0.00025.
++            val phase = (positionMs * 0.00025f) % gradientColors.size
++            val baseIndex = floor(phase).toInt()
++            val fraction = phase - baseIndex
++            colors[0] = cyclingBlend(baseIndex + 0, fraction)
++            colors[1] = cyclingBlend(baseIndex + 1, fraction)
++            colors[2] = cyclingBlend(baseIndex + 2, fraction)
++        } else if (gradientColors.size >= 3) {
++            colors[0] = gradientColors[0]
++            colors[1] = gradientColors[1]
++            colors[2] = gradientColors[2]
++        } else {
++            colors[0] = gradientColors[0]
++            colors[1] = gradientColors[0]
++            colors[2] = gradientColors[gradientColors.size - 1]
++        }
++        scrimPaint.shader =
++            LinearGradient(0f, 0f, 0f, height, colors, positions, Shader.TileMode.CLAMP)
++        canvas.drawRect(0f, 0f, width, height, scrimPaint)
++        scrimPaint.shader = null
++    }
++
++    private fun cyclingBlend(
++        index: Int,
++        fraction: Float,
++    ): Int {
++        val start = gradientColors[index % gradientColors.size]
++        val stop = gradientColors[(index + 1) % gradientColors.size]
++        return ColorUtils.blendARGB(start, stop, fraction)
++    }
++
++    /** Approximation of the Liquid background: blurred artwork with slowly drifting color blobs. */
++    private fun drawLiquid(
++        canvas: Canvas,
++        positionMs: Long,
++    ) {
++        drawBlurredArtwork(canvas)
++        scrim(canvas, 0.55f)
++        val t = positionMs / 1000f
++        gradientColors.take(3).forEachIndexed { index, color ->
++            val speed = 0.11f + index * 0.045f
++            val cx = width * (0.28f + 0.44f * (0.5f + 0.5f * sin(t * speed * 2f * Math.PI.toFloat() + index * 2.1f)))
++            val cy = height * (0.30f + 0.40f * (0.5f + 0.5f * sin(t * (speed + 0.03f) * 2f * Math.PI.toFloat() + index * 4.2f)))
++            val radius = height * (0.40f + index * 0.06f)
++            blobPaint.shader =
++                RadialGradient(
++                    cx, cy, radius,
++                    intArrayOf(
++                        ColorUtils.setAlphaComponent(color, (0.5f * 255).toInt()),
++                        ColorUtils.setAlphaComponent(color, 0),
++                    ),
++                    floatArrayOf(0f, 1f),
++                    Shader.TileMode.CLAMP,
++                )
++            canvas.drawCircle(cx, cy, radius, blobPaint)
++        }
++        blobPaint.shader = null
++        scrim(canvas, 0.15f)
++    }
++
++    private fun scrim(
++        canvas: Canvas,
++        alpha: Float,
++    ) {
++        scrimPaint.shader = null
++        scrimPaint.color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * 255).toInt())
++        canvas.drawRect(0f, 0f, width, height, scrimPaint)
++    }
++
++    // ---- cover + title row ------------------------------------------------------
++
++    private fun drawTitleRow(canvas: Canvas) {
++        val cover = coverBitmap
++        val left = hPad
++        val top = topPad
++        val right = left + coverSize
++        val bottom = top + coverSize
++        if (cover != null) {
++            coverPaint.shader = BitmapShader(cover, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
++            canvas.drawRoundRect(RectF(left, top, right, bottom), coverRadius, coverRadius, coverPaint)
++            coverPaint.shader = null
++        } else {
++            fillPaint.color = ColorUtils.blendARGB(params.dominantColor, Color.BLACK, 0.4f)
++            canvas.drawRoundRect(RectF(left, top, right, bottom), coverRadius, coverRadius, fillPaint)
++        }
++
++        val textX = right + coverTitleGap
++        val maxWidth = width - textX - hPad
++        val title = TextUtils.ellipsize(params.title, titlePaint, maxWidth, TextUtils.TruncateAt.END).toString()
++        canvas.drawText(title, textX, top + coverSize / 2f - 6f * density, titlePaint)
++
++        val artist = TextUtils.ellipsize(params.artist, artistPaint, maxWidth, TextUtils.TruncateAt.END).toString()
++        artistPaint.alpha = (0.7f * 255).toInt()
++        canvas.drawText(artist, textX, top + coverSize / 2f + 22f * density, artistPaint)
++        artistPaint.alpha = 255
++    }
++
++    // ---- lyrics -----------------------------------------------------------------
++
++    private fun buildMainLine(
++        entry: LyricsEntry,
++        next: LyricsEntry?,
++    ): MainLine {
++        val words = entry.words.orEmpty().filter { it.isUsableTiming() }
++        val wordCount = words.size
++        val startOffsets = IntArray(wordCount)
++        val endOffsets = IntArray(wordCount)
++        val startsMs = LongArray(wordCount)
++        val endsMs = LongArray(wordCount)
++        val builder = StringBuilder()
++        words.forEachIndexed { index, word ->
++            builder.append(word.text)
++            if (word.hasTrailingSpace) builder.append(' ')
++            startOffsets[index] = builder.length - word.text.length
++            endOffsets[index] = builder.length - if (word.hasTrailingSpace) 1 else 0
++            startsMs[index] = (word.startTime * 1000).toLong()
++            endsMs[index] = (word.endTime * 1000).toLong()
++        }
++        val text = if (wordCount > 0) builder.toString().trimEnd() else entry.text
++        val endMs =
++            entry.endTime
++                ?: entry.words?.maxOfOrNull { (it.endTime * 1000).toLong() }
++                ?: next?.time
++                ?: (entry.time + 5_000L)
++        val hasWords = wordCount > 0
++        return MainLine(
++            entry = entry,
++            text = text,
++            wordStartOffsets = if (hasWords) startOffsets else null,
++            wordEndOffsets = if (hasWords) endOffsets else null,
++            wordStartsMs = if (hasWords) startsMs else null,
++            wordEndsMs = if (hasWords) endsMs else null,
++            startMs = entry.time,
++            endMs = max(endMs, entry.time + 1L),
++        )
++    }
++
++    private fun activeLineIndex(positionMs: Long): Int {
++        // Same 190ms highlight look-ahead as the lyrics view.
++        val pos = positionMs + 190L
++        var index = -1
++        for (i in sortedLyrics.indices) {
++            if (sortedLyrics[i].time <= pos) index = i else break
++        }
++        return index
++    }
++
++    private fun drawLyrics(
++        canvas: Canvas,
++        positionMs: Long,
++    ) {
++        if (sortedLyrics.isEmpty()) return
++        val active = activeLineIndex(positionMs)
++        if (active < 0) return
++
++        val lyricsTop = topPad + coverSize + 24f * density
++        val lyricsBottom = height - bottomPad - timesTextSize - timesTrackGap - trackThickness - thumbRadius - 16f * density
++        val centerY = (lyricsTop + lyricsBottom) / 2f
++
++        for (offset in -2..2) {
++            val index = active + offset
++            if (index < 0 || index >= sortedLyrics.size) continue
++            val entry = sortedLyrics[index]
++            if (entry.text.isBlank() && entry.words.isNullOrEmpty()) continue
++            val line = buildMainLine(entry, sortedLyrics.getOrNull(index + 1))
++
++            val scale =
++                when (offset) {
++                    0 -> 1f
++                    -1, 1 -> 0.97f
++                    else -> 0.93f
++                }
++            // Every line is drawn dimmed first; the active line gets the full-color wipe on top.
++            drawLineAt(canvas, line, centerY + offset * lineHeight, scale, unlitAlpha, if (offset == 0) positionMs else -1L)
++        }
++    }
++
++    private fun drawLineAt(
++        canvas: Canvas,
++        line: MainLine,
++        centerY: Float,
++        scale: Float,
++        alpha: Float,
++        wipePositionMs: Long,
++    ) {
++        val size = lyricsBaseSize * scale
++        lyricPaint.textSize = size
++        val textWidth = lyricPaint.measureText(line.text)
++        val maxWidth = width - 2f * hPad
++        val drawnWidth = min(textWidth, maxWidth)
++        if (textWidth > maxWidth) lyricPaint.textSize = size * (maxWidth / textWidth)
++
++        val lineX =
++            when (params.lyricsTextPosition.uppercase()) {
++                "LEFT" -> hPad
++                "RIGHT" -> width - hPad - drawnWidth
++                else -> (width - drawnWidth) / 2f
++            }
++
++        val fm = lyricPaint.fontMetrics
++        val baseline = centerY - (fm.ascent + fm.descent) / 2f
++
++        lyricPaint.alpha = (alpha * 255).toInt()
++        canvas.drawText(line.text, lineX, baseline, lyricPaint)
++        lyricPaint.alpha = 255
++
++        if (wipePositionMs < 0L) return
++
++        val wipeX = computeWipeX(line, lineX, drawnWidth, wipePositionMs)
++        if (wipeX > lineX) {
++            canvas.save()
++            canvas.clipRect(0f, baseline + fm.ascent, wipeX, baseline + fm.descent)
++            canvas.drawText(line.text, lineX, baseline, lyricPaint)
++            canvas.restore()
++        }
++    }
++
++    /** The Apple-style wipe: everything left of [computeWipeX] is lit, the rest stays dimmed. */
++    private fun computeWipeX(
++        line: MainLine,
++        lineX: Float,
++        drawnWidth: Float,
++        positionMs: Long,
++    ): Float {
++        if (positionMs >= line.endMs) return lineX + drawnWidth
++
++        val useWords = isWordSynced && line.wordStartOffsets != null && line.wordStartsMs != null
++        if (!useWords) {
++            val progress =
++                (positionMs - line.startMs).coerceIn(0L, max(1L, line.endMs - line.startMs)).toFloat() /
++                    (line.endMs - line.startMs).coerceAtLeast(1L)
++            return lineX + drawnWidth * progress
++        }
++
++        val starts = line.wordStartsMs!!
++        var wordIndex = -1
++        for (i in starts.indices) {
++            if (starts[i] <= positionMs) wordIndex = i else break
++        }
++        if (wordIndex < 0) return lineX
++
++        val startOffset = line.wordStartOffsets!![wordIndex]
++        val endOffset = min(line.wordEndOffsets!![wordIndex], line.text.length)
++        val wordStart = starts[wordIndex]
++        val wordEnd = line.wordEndsMs!![wordIndex]
++        val progress =
++            ((positionMs - wordStart).coerceIn(0L, max(1L, wordEnd - wordStart))).toFloat() /
++                (wordEnd - wordStart).coerceAtLeast(1L)
++        return lineX + lyricPaint.measureText(line.text, 0, startOffset) +
++            lyricPaint.measureText(line.text, startOffset, endOffset) * progress
++    }
++
++    // ---- progress bar -----------------------------------------------------------
++
++    private fun drawProgress(
++        canvas: Canvas,
++        positionMs: Long,
++        durationMs: Long,
++    ) {
++        val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
++
++        val timesBaseline = height - bottomPad
++        val trackTop = timesBaseline - timesTextSize - timesTrackGap - trackThickness
++        val trackBottom = trackTop + trackThickness
++        val trackLeft = sliderHPad
++        val trackRight = width - sliderHPad
++        val radius = trackThickness / 2f
++
++        // Same colors as PlayerProgressSlider: accent track, inactive part at 30% alpha.
++        fillPaint.color = ColorUtils.setAlphaComponent(accentColor, (0.3f * 255).toInt())
++        canvas.drawRoundRect(RectF(trackLeft, trackTop, trackRight, trackBottom), radius, radius, fillPaint)
++
++        val playedX = trackLeft + (trackRight - trackLeft) * fraction
++        fillPaint.color = accentColor
++        if (playedX - trackLeft > 1f) {
++            canvas.drawRoundRect(
++                RectF(trackLeft, trackTop, max(playedX, trackLeft + radius * 2f), trackBottom),
++                radius, radius, fillPaint,
++            )
++        }
++
++        fillPaint.color = accentColor
++        canvas.drawCircle(playedX, (trackTop + trackBottom) / 2f, thumbRadius, fillPaint)
++
++        timesPaint.alpha = (0.75f * 255).toInt()
++        val timesTop = trackBottom + timesTrackGap
++        canvas.drawText(formatDuration(positionMs), trackLeft, timesTop + timesTextSize, timesPaint)
++        val total = formatDuration(durationMs)
++        canvas.drawText(total, trackRight - timesPaint.measureText(total), timesTop + timesTextSize, timesPaint)
++        timesPaint.alpha = 255
++    }
++
++    fun release() {
++        coverBitmap?.recycle()
++        blurredBitmap?.recycle()
++        coverBitmap = null
++        blurredBitmap = null
++    }
++}
+diff --git a/shared/src/commonMain/composeResources/values-en/strings.xml b/shared/src/commonMain/composeResources/values-en/strings.xml
+index 6e79f99..2e403f4 100644
+--- a/shared/src/commonMain/composeResources/values-en/strings.xml
++++ b/shared/src/commonMain/composeResources/values-en/strings.xml
+@@ -331,4 +331,18 @@
+     <string name="settings_resume_prompt_summary">Ask before resuming the saved queue when the app starts</string>
+     <string name="settings_player_layout_summary">Change the arrangement of artwork and playback controls</string>
+     <string name="settings_filter_q_summary">Q controls the width or resonance of the selected filter</string>
++    <string name="save_as_video">Save as video</string>
++    <string name="save_as_video_desc">Export the song with animated lyrics as a 1080×1440 video</string>
++    <string name="video_export_title">Saving video</string>
++    <string name="video_export_preparing">Preparing…</string>
++    <string name="video_export_downloading">Downloading audio…</string>
++    <string name="video_export_decoding">Decoding audio…</string>
++    <string name="video_export_encoding">Rendering video…</string>
++    <string name="video_export_saving">Saving to Downloads…</string>
++    <string name="video_export_done">Video saved to Downloads/Metrolist</string>
++    <string name="video_export_cancel">Cancel</string>
++    <string name="video_export_close">Close</string>
++    <string name="video_export_cancelled">Export cancelled</string>
++    <string name="video_export_failed">Couldn\'t save the video: %1$s</string>
++    <string name="video_export_no_synced_lyrics">This song has no synced lyrics, so it can\'t be exported as a lyrics video</string>
+ </resources>
+diff --git a/shared/src/commonMain/composeResources/values-ru/strings.xml b/shared/src/commonMain/composeResources/values-ru/strings.xml
+index 78a21ad..a2a6cf6 100644
+--- a/shared/src/commonMain/composeResources/values-ru/strings.xml
++++ b/shared/src/commonMain/composeResources/values-ru/strings.xml
+@@ -3171,4 +3171,18 @@
+     <string name="remote_api_local_network_denied">Другие устройства не смогут подключиться к Metrolist без разрешения на доступ к локальной сети. Предоставьте его в системных настройках, чтобы включить этот параметр.</string>
+     <string name="remote_api_revoke">Отозвать</string>
+     <string name="remote_api_revoke_message">Клиент %1$s будет отключён и больше не сможет подключаться. Это действие нельзя отменить.</string>
++    <string name="save_as_video">Сохранить как видео</string>
++    <string name="save_as_video_desc">Экспортировать песню с анимированным текстом в видео 1080×1440</string>
++    <string name="video_export_title">Сохранение видео</string>
++    <string name="video_export_preparing">Подготовка…</string>
++    <string name="video_export_downloading">Скачивание аудио…</string>
++    <string name="video_export_decoding">Декодирование аудио…</string>
++    <string name="video_export_encoding">Рендеринг видео…</string>
++    <string name="video_export_saving">Сохранение в загрузки…</string>
++    <string name="video_export_done">Видео сохранено в Downloads/Metrolist</string>
++    <string name="video_export_cancel">Отмена</string>
++    <string name="video_export_close">Закрыть</string>
++    <string name="video_export_cancelled">Экспорт отменён</string>
++    <string name="video_export_failed">Не удалось сохранить видео: %1$s</string>
++    <string name="video_export_no_synced_lyrics">У этой песни нет синхронного текста, поэтому её нельзя экспортировать как клип с текстом</string>
+ </resources>

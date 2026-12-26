@@ -3171,4 +3171,18 @@
     <string name="remote_api_local_network_denied">Другие устройства не смогут подключиться к Metrolist без разрешения на доступ к локальной сети. Предоставьте его в системных настройках, чтобы включить этот параметр.</string>
     <string name="remote_api_revoke">Отозвать</string>
     <string name="remote_api_revoke_message">Клиент %1$s будет отключён и больше не сможет подключаться. Это действие нельзя отменить.</string>
+    <string name="save_as_video">Сохранить как видео</string>
+    <string name="save_as_video_desc">Экспортировать песню с анимированным текстом в видео 1080×1440</string>
+    <string name="video_export_title">Сохранение видео</string>
+    <string name="video_export_preparing">Подготовка…</string>
+    <string name="video_export_downloading">Скачивание аудио…</string>
+    <string name="video_export_decoding">Декодирование аудио…</string>
+    <string name="video_export_encoding">Рендеринг видео…</string>
+    <string name="video_export_saving">Сохранение в загрузки…</string>
+    <string name="video_export_done">Видео сохранено в Downloads/Metrolist</string>
+    <string name="video_export_cancel">Отмена</string>
+    <string name="video_export_close">Закрыть</string>
+    <string name="video_export_cancelled">Экспорт отменён</string>
+    <string name="video_export_failed">Не удалось сохранить видео: %1$s</string>
+    <string name="video_export_no_synced_lyrics">У этой песни нет синхронного текста, поэтому её нельзя экспортировать как клип с текстом</string>
 </resources>

@@ -331,4 +331,18 @@
     <string name="settings_resume_prompt_summary">Ask before resuming the saved queue when the app starts</string>
     <string name="settings_player_layout_summary">Change the arrangement of artwork and playback controls</string>
     <string name="settings_filter_q_summary">Q controls the width or resonance of the selected filter</string>
+    <string name="save_as_video">Save as video</string>
+    <string name="save_as_video_desc">Export the song with animated lyrics as a 1080×1440 video</string>
+    <string name="video_export_title">Saving video</string>
+    <string name="video_export_preparing">Preparing…</string>
+    <string name="video_export_downloading">Downloading audio…</string>
+    <string name="video_export_decoding">Decoding audio…</string>
+    <string name="video_export_encoding">Rendering video…</string>
+    <string name="video_export_saving">Saving to Downloads…</string>
+    <string name="video_export_done">Video saved to Downloads/Metrolist</string>
+    <string name="video_export_cancel">Cancel</string>
+    <string name="video_export_close">Close</string>
+    <string name="video_export_cancelled">Export cancelled</string>
+    <string name="video_export_failed">Couldn\'t save the video: %1$s</string>
+    <string name="video_export_no_synced_lyrics">This song has no synced lyrics, so it can\'t be exported as a lyrics video</string>
 </resources>

@@ -26,7 +26,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -75,9 +79,18 @@ import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.components.lyrics.LyricsShareDialog
 import com.metrolist.shared.ui.components.rememberModalSheetState
 import com.metrolist.shared.ui.menu.listenTogetherMenuAction
+import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.player.PlayerArtworkCrossfade
 import com.metrolist.shared.ui.player.PlayerPlatform
 import com.metrolist.shared.ui.settings.SettingsPageId
+import com.metrolist.android.videoexport.VideoExportController
+import com.metrolist.android.videoexport.VideoExportParams
+import com.metrolist.android.videoexport.computeVideoTimingKind
+import com.metrolist.shared.generated.resources.save_as_video
+import com.metrolist.shared.generated.resources.save_as_video_desc
+import com.metrolist.shared.generated.resources.video_export_no_synced_lyrics
+import com.metrolist.shared.model.LyricsTimingKind
+import com.metrolist.shared.settings.PlayerBackgroundStyle
 import com.metrolist.shared.viewmodels.LyricsUiState
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -509,8 +522,71 @@ class AndroidPlayerPlatform(
             onGoToArtist = onGoToArtist,
             onRemove = onRemoveFromQueue,
             removeLabel = stringResource(Res.string.remove_from_queue),
-            additionalActions = listOfNotNull(listenTogetherMenuAction(onDismiss, onNavigateToListenTogether)),
+            additionalActions =
+                listOfNotNull(
+                    listenTogetherMenuAction(onDismiss, onNavigateToListenTogether),
+                    saveAsVideoMenuAction(song),
+                ),
         )
+    }
+
+    /**
+     * "Save as video" only appears for the song that is currently playing, because the export
+     * mirrors the live player: its audio stream, its synced lyrics and its background style.
+     */
+    @Composable
+    private fun saveAsVideoMenuAction(song: SongItem): PlayerMenuAction? {
+        if (song.id != playerConnection.currentSong.value?.id) return null
+        val context = LocalContext.current
+        val playerViewModel: PlayerViewModel = koinInject()
+        val noSyncedLyricsText = stringResource(Res.string.video_export_no_synced_lyrics)
+        return PlayerMenuAction(
+            icon = MetrolistIcons.Outlined.SmartDisplay,
+            title = stringResource(Res.string.save_as_video),
+            description = stringResource(Res.string.save_as_video_desc),
+        ) {
+            val uiState = playerViewModel.uiState.value
+            val player = playerConnection.videoPlayer
+            val audioUri = player?.currentMediaItem?.localConfiguration?.uri?.toString()
+            val duration = uiState.duration.takeIf { it > 0L } ?: player?.duration?.takeIf { it > 0L } ?: 0L
+            val lyrics = uiState.lyrics
+            val timingKind = computeVideoTimingKind(lyrics)
+            if (duration <= 0L || lyrics.isEmpty() || timingKind == LyricsTimingKind.UNSYNCED) {
+                Toast.makeText(context, noSyncedLyricsText, Toast.LENGTH_SHORT).show()
+                return@PlayerMenuAction
+            }
+            val backgroundStyle = Settings.shared.playerBackgroundStyle
+            val textColor =
+                when (backgroundStyle) {
+                    PlayerBackgroundStyle.BLURRED_ARTWORK -> if (song.thumbnail != null) Color.White else MaterialTheme.colorScheme.onSurface
+                    PlayerBackgroundStyle.LIQUID -> if (MaterialTheme.colorScheme.surface.luminance() >= 0.5f) Color.Black else Color.White
+                    PlayerBackgroundStyle.GRADIENT, PlayerBackgroundStyle.ANIMATED_GRADIENT -> Color.White
+                    PlayerBackgroundStyle.SOLID -> MaterialTheme.colorScheme.onSurface
+                }
+            VideoExportController.start(
+                context,
+                VideoExportParams(
+                    songId = song.id,
+                    title = song.title,
+                    artist = song.artists.joinToString(", ") { it.name },
+                    thumbnailUrl = song.thumbnail,
+                    durationMs = duration,
+                    audioUri = audioUri,
+                    lyrics = lyrics,
+                    timingKind = timingKind,
+                    backgroundStyle = backgroundStyle.name,
+                    gradientColors = uiState.gradientColors.map { it.toArgb() },
+                    dominantColor = uiState.dominantColor.toArgb(),
+                    solidBackgroundColor = MaterialTheme.colorScheme.surface.toArgb(),
+                    textColor = textColor.toArgb(),
+                    accentColor = MaterialTheme.colorScheme.primary.toArgb(),
+                    lyricsTextSize = Settings.shared.lyricsTextSize,
+                    lyricsLineSpacing = Settings.shared.lyricsLineSpacing,
+                    lyricsTextPosition = Settings.shared.lyricsTextPosition,
+                    sliderTrackThicknessDp = Settings.shared.sliderTrackThicknessDp,
+                ),
+            )
+        }
     }
 
     override fun prepareListenTogetherQueueImport(

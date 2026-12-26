@@ -324,6 +324,7 @@ import com.metrolist.shared.ui.components.HomeTitle
 import com.metrolist.shared.ui.components.LocalDownloadedSongIds
 import com.metrolist.shared.ui.components.PlaylistCollaborationDialogs
 import com.metrolist.shared.ui.components.PlaylistSaveFeedback
+import com.metrolist.android.videoexport.VideoExportDialogHost
 import com.metrolist.shared.ui.components.PlaylistSnackbarHost
 import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.components.PopupVisibility
@@ -2113,6 +2114,8 @@ fun MetrolistApp(
                     ) { snackbarData ->
                         DynamicNotificationPill(snackbarData)
                     }
+
+                    VideoExportDialogHost()
 
                     PopupVisibility(visible = showContinuePlaybackPrompt) {
                         AlertDialog(
